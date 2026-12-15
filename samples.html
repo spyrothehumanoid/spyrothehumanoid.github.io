@@ -147,8 +147,13 @@
             overflow: hidden;
             background: #24262b;
             cursor: ew-resize;
-            touch-action: none;
+            /*
+             * pan-y — разрешаем вертикальную прокрутку страницы пальцем.
+             * Горизонтальные жесты обрабатываем сами в JS.
+             */
+            touch-action: pan-y;
             user-select: none;
+            -webkit-user-select: none;
         }
 
         .compare img {
@@ -159,6 +164,7 @@
             object-fit: cover;
             display: block;
             pointer-events: none;
+            -webkit-user-drag: none;
         }
 
         .compare .after-img {
@@ -267,11 +273,6 @@
             align-items: center;
         }
 
-        /*
-         * В лайтбоксе контейнер принимает реальные пропорции картинки.
-         * --aspect задаётся из JS как "W / H" по naturalWidth/naturalHeight.
-         * object-fit: contain — чтобы фото не обрезалось.
-         */
         .lightbox .compare {
             width: 100%;
             aspect-ratio: var(--aspect, 4 / 3);
@@ -552,6 +553,10 @@
         function initCompare(box) {
             let dragging = false;
             let pointerId = null;
+            let startX = 0;
+            let startY = 0;
+            // 'undecided' — ждём, куда пойдёт палец; 'horizontal' — двигаем ползунок; 'vertical' — отдаём прокрутку
+            let mode = 'undecided';
 
             const setPos = (clientX) => {
                 const rect = box.getBoundingClientRect();
@@ -567,18 +572,52 @@
 
                 dragging = true;
                 pointerId = e.pointerId;
-                box.setPointerCapture?.(e.pointerId);
-                setPos(e.clientX);
+                startX = e.clientX;
+                startY = e.clientY;
+                mode = 'undecided';
+
+                // Для мыши сразу захватываем указатель — вертикальной прокрутки там нет.
+                // Для touch не захватываем сразу: нужно сначала определить направление жеста.
+                if (e.pointerType === 'mouse') {
+                    mode = 'horizontal';
+                    box.setPointerCapture?.(e.pointerId);
+                    setPos(e.clientX);
+                }
             };
 
             const move = (e) => {
                 if (!dragging || e.pointerId !== pointerId) return;
-                setPos(e.clientX);
+
+                if (mode === 'undecided') {
+                    const dx = Math.abs(e.clientX - startX);
+                    const dy = Math.abs(e.clientY - startY);
+
+                    // Порог в 6px, чтобы отличить жест от случайного дрожания
+                    if (dx < 6 && dy < 6) return;
+
+                    if (dx > dy) {
+                        // Горизонтальный жест — начинаем двигать ползунок
+                        mode = 'horizontal';
+                        box.setPointerCapture?.(e.pointerId);
+                        setPos(e.clientX);
+                    } else {
+                        // Вертикальный жест — отдаём прокрутку странице
+                        mode = 'vertical';
+                        dragging = false;
+                        pointerId = null;
+                        return;
+                    }
+                }
+
+                if (mode === 'horizontal') {
+                    setPos(e.clientX);
+                }
             };
 
             const end = (e) => {
                 if (pointerId !== null && e.pointerId !== pointerId) return;
                 dragging = false;
+                mode = 'undecided';
                 if (pointerId !== null) {
                     try { box.releasePointerCapture?.(pointerId); } catch (_) {}
                     pointerId = null;
@@ -590,8 +629,11 @@
             box.addEventListener('pointerup', end);
             box.addEventListener('pointercancel', end);
 
+            // Клик по свободной области — двигает ползунок (только для мыши/клика, не для свайпа)
             box.addEventListener('click', (e) => {
                 if (e.target.closest('[data-zoom]')) return;
+                // На тач-устройствах после вертикального свайпа click может не приходить;
+                // если пришёл — значит, это был тап, двигаем ползунок.
                 setPos(e.clientX);
             });
         }
@@ -607,18 +649,12 @@
 
         let lightboxInitialized = false;
 
-        /**
-         * Применяет реальные пропорции картинки к контейнеру лайтбокса.
-         * Берём naturalWidth/naturalHeight у изображения ДО (они совпадают по размеру с ПОСЛЕ;
-         * если вдруг нет — берём максимальные из двух, чтобы ничего не обрезать).
-         */
         function applyAspectFromImage() {
             const imgs = [lightboxBefore, lightboxAfter];
             let w = 0, h = 0;
 
             imgs.forEach((img) => {
                 if (img.naturalWidth && img.naturalHeight) {
-                    // выбираем картинку с наибольшей площадью
                     if (img.naturalWidth * img.naturalHeight > w * h) {
                         w = img.naturalWidth;
                         h = img.naturalHeight;
@@ -634,7 +670,6 @@
         }
 
         function openLightbox(beforeSrc, afterSrc, beforeAlt, afterAlt) {
-            // сбрасываем старые пропорции, чтобы не «мигало» от предыдущего образца
             lightboxCompare.style.removeProperty('--aspect');
 
             lightboxBefore.src = beforeSrc;
@@ -642,7 +677,6 @@
             lightboxAfter.src = afterSrc;
             lightboxAfter.alt = afterAlt || '';
 
-            // Когда картинки загрузились — подгоняем пропорции контейнера
             const onLoad = () => {
                 applyAspectFromImage();
             };
