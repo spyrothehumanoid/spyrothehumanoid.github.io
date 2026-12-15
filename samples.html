@@ -226,7 +226,7 @@
             border-radius: 8px;
             cursor: pointer;
             backdrop-filter: blur(4px);
-            transition: background-color 0.2s ease, border-color 0.2s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
         }
 
         .zoom-btn:hover {
@@ -267,13 +267,23 @@
             align-items: center;
         }
 
+        /*
+         * В лайтбоксе контейнер принимает реальные пропорции картинки.
+         * --aspect задаётся из JS как "W / H" по naturalWidth/naturalHeight.
+         * object-fit: contain — чтобы фото не обрезалось.
+         */
         .lightbox .compare {
             width: 100%;
-            aspect-ratio: 4 / 3;
+            aspect-ratio: var(--aspect, 4 / 3);
             max-height: 80vh;
             border-radius: 10px;
             border: 1px solid rgba(184, 150, 88, 0.4);
             box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
+            background: #1c1e22;
+        }
+
+        .lightbox .compare img {
+            object-fit: contain;
         }
 
         .lightbox .compare-handle::after {
@@ -540,6 +550,9 @@
     <script>
         // --- Инициализация слайдеров ДО/ПОСЛЕ ---
         function initCompare(box) {
+            let dragging = false;
+            let pointerId = null;
+
             const setPos = (clientX) => {
                 const rect = box.getBoundingClientRect();
                 let pos = ((clientX - rect.left) / rect.width) * 100;
@@ -549,25 +562,38 @@
 
             box.style.setProperty('--pos', '50%');
 
-            let dragging = false;
-
             const start = (e) => {
+                if (e.target.closest('[data-zoom]')) return;
+
                 dragging = true;
+                pointerId = e.pointerId;
                 box.setPointerCapture?.(e.pointerId);
                 setPos(e.clientX);
             };
+
             const move = (e) => {
-                if (!dragging) return;
+                if (!dragging || e.pointerId !== pointerId) return;
                 setPos(e.clientX);
             };
-            const end = () => { dragging = false; };
+
+            const end = (e) => {
+                if (pointerId !== null && e.pointerId !== pointerId) return;
+                dragging = false;
+                if (pointerId !== null) {
+                    try { box.releasePointerCapture?.(pointerId); } catch (_) {}
+                    pointerId = null;
+                }
+            };
 
             box.addEventListener('pointerdown', start);
             box.addEventListener('pointermove', move);
             box.addEventListener('pointerup', end);
             box.addEventListener('pointercancel', end);
-            box.addEventListener('pointerleave', end);
-            box.addEventListener('click', (e) => setPos(e.clientX));
+
+            box.addEventListener('click', (e) => {
+                if (e.target.closest('[data-zoom]')) return;
+                setPos(e.clientX);
+            });
         }
 
         document.querySelectorAll('[data-compare]').forEach(initCompare);
@@ -581,11 +607,57 @@
 
         let lightboxInitialized = false;
 
+        /**
+         * Применяет реальные пропорции картинки к контейнеру лайтбокса.
+         * Берём naturalWidth/naturalHeight у изображения ДО (они совпадают по размеру с ПОСЛЕ;
+         * если вдруг нет — берём максимальные из двух, чтобы ничего не обрезать).
+         */
+        function applyAspectFromImage() {
+            const imgs = [lightboxBefore, lightboxAfter];
+            let w = 0, h = 0;
+
+            imgs.forEach((img) => {
+                if (img.naturalWidth && img.naturalHeight) {
+                    // выбираем картинку с наибольшей площадью
+                    if (img.naturalWidth * img.naturalHeight > w * h) {
+                        w = img.naturalWidth;
+                        h = img.naturalHeight;
+                    }
+                }
+            });
+
+            if (w && h) {
+                lightboxCompare.style.setProperty('--aspect', w + ' / ' + h);
+            } else {
+                lightboxCompare.style.removeProperty('--aspect');
+            }
+        }
+
         function openLightbox(beforeSrc, afterSrc, beforeAlt, afterAlt) {
+            // сбрасываем старые пропорции, чтобы не «мигало» от предыдущего образца
+            lightboxCompare.style.removeProperty('--aspect');
+
             lightboxBefore.src = beforeSrc;
             lightboxBefore.alt = beforeAlt || '';
             lightboxAfter.src = afterSrc;
             lightboxAfter.alt = afterAlt || '';
+
+            // Когда картинки загрузились — подгоняем пропорции контейнера
+            const onLoad = () => {
+                applyAspectFromImage();
+            };
+
+            if (lightboxBefore.complete && lightboxBefore.naturalWidth) {
+                onLoad();
+            } else {
+                lightboxBefore.addEventListener('load', onLoad, { once: true });
+            }
+
+            if (lightboxAfter.complete && lightboxAfter.naturalWidth) {
+                onLoad();
+            } else {
+                lightboxAfter.addEventListener('load', onLoad, { once: true });
+            }
 
             if (!lightboxInitialized) {
                 initCompare(lightboxCompare);
@@ -604,13 +676,20 @@
             document.body.style.overflow = '';
         }
 
+        // Обработчик кнопки «Увеличить»
         document.querySelectorAll('[data-zoom]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
+                e.preventDefault();
                 e.stopPropagation();
                 const box = btn.closest('[data-compare]');
+                if (!box) return;
                 const beforeImg = box.querySelector('.before-img');
                 const afterImg = box.querySelector('.after-img');
                 openLightbox(beforeImg.src, afterImg.src, beforeImg.alt, afterImg.alt);
+            });
+
+            btn.addEventListener('pointerdown', (e) => {
+                e.stopPropagation();
             });
         });
 
